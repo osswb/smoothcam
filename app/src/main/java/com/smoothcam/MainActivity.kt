@@ -59,7 +59,7 @@ import android.widget.Button
 import android.widget.ImageView
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.PopupMenu
+import android.widget.PopupWindow
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
@@ -157,7 +157,7 @@ class MainActivity : Activity() {
     // Main-lens edge fill: in photo mode the camera stays at the current lens' own zoom (1x, 0.5x,
     // telephoto) and the app zooms the viewfinder itself, so the area around the frame shows the
     // lens' unused picture. Pixel crops extra lens streams to the viewfinder, so this is the only way.
-    @Volatile private var edgeFill = true
+    @Volatile private var edgeFill = false
     private lateinit var edgeButton: Button
     private var frameW = 0 // viewfinder frame size before any in-app zoom
     private var frameH = 0
@@ -229,6 +229,7 @@ class MainActivity : Activity() {
     private var frameCount = 0
     private var accumNs = 0L
     @Volatile private var measuredFps = 0.0
+    @Volatile private var activeLensRole: String? = null // which physical lens the logical camera is using now
 
     // UI / lifecycle (main thread)
     @Volatile private var resumed = false
@@ -288,7 +289,7 @@ class MainActivity : Activity() {
             return
         }
 
-        edgeFill = getSharedPreferences("smoothcam", MODE_PRIVATE).getBoolean("edgeFill", true)
+        edgeFill = getSharedPreferences("smoothcam", MODE_PRIVATE).getBoolean("edgeFill", false)
         buildUi()
         preferHighRefreshDisplayMode()
 
@@ -808,11 +809,17 @@ class MainActivity : Activity() {
         return b.distinctBy { (it * 100).roundToInt() }.sorted()
     }
 
-    /** The zoom the camera itself applies: with edge fill, the current lens' own zoom. */
+    /**
+     * The zoom the camera itself applies. With edge fill, the camera sits at the current lens' base
+     * (so the area around the frame is the lens' spare image) but only up to a small digital-zoom
+     * margin; past that the camera zoom follows the user, so the image stays sharp and the logical
+     * camera is free to switch to the telephoto. Without edge fill the camera simply tracks the zoom.
+     */
     private fun halZoom(): Float {
         val z = zoomRatio.coerceIn(zoomRange.lower, zoomRange.upper)
         if (!(photoMode && edgeFill)) return z
-        return lensBases().lastOrNull { it <= z + 0.001f } ?: zoomRange.lower
+        val base = lensBases().lastOrNull { it <= z + 0.001f } ?: zoomRange.lower
+        return if (z <= base * MAX_DIGITAL_FILL) base else z
     }
 
     /** How much the app enlarges the viewfinder itself (1 = not at all). */
@@ -859,6 +866,14 @@ class MainActivity : Activity() {
                 exposure.lastAutoBoost = lastBoost
             }
             bgSource?.let { id -> measureBgCrop(id, result.physicalCameraTotalResults[id]) }
+            val activeId = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
+            if (activeId != null) {
+                val role = lenses.firstOrNull { it.id == activeId }?.role
+                if (role != activeLensRole) {
+                    activeLensRole = role
+                    mainHandler.post { updateStatus() }
+                }
+            }
 
             val ts = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: return
             if (lastTs != 0L) {
@@ -1299,8 +1314,14 @@ class MainActivity : Activity() {
             zoom = zoomRatio
             visibility = View.GONE
             onZoomChanged = { z -> setZoom(z) }
-            onShown = { lensRow.animate().alpha(0f).setDuration(120).start() }
-            onHidden = { lensRow.animate().alpha(1f).setDuration(150).start() }
+            onShown = {
+                lensRow.animate().alpha(0f).setDuration(120).start()
+                if (controlsShown) chipRow.animate().alpha(0f).setDuration(120).start()
+            }
+            onHidden = {
+                lensRow.animate().alpha(1f).setDuration(150).start()
+                if (controlsShown) chipRow.animate().alpha(1f).setDuration(150).start()
+            }
         }
         root.addView(zoomDial, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(118), Gravity.BOTTOM
@@ -1430,39 +1451,58 @@ class MainActivity : Activity() {
 
     // ---------------------------------------------------------------- resolution / frame rate menus
 
+    /** A small rounded chooser with the current option highlighted (no check boxes). */
+    private fun showChoicePopup(anchor: View, options: List<String>, selected: Int, onPick: (Int) -> Unit) {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(245, 28, 28, 30))
+                cornerRadius = dp(16).toFloat()
+                setStroke(dp(1), Color.argb(60, 255, 255, 255))
+            }
+        }
+        val popup = PopupWindow(container, dp(132), ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
+            elevation = dp(10).toFloat()
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+        }
+        options.forEachIndexed { i, label ->
+            val on = i == selected
+            val row = TextView(this).apply {
+                text = label
+                textSize = 15f
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(16), dp(11), dp(16), dp(11))
+                setTextColor(if (on) Color.BLACK else Color.WHITE)
+                if (on) setTypeface(typeface, android.graphics.Typeface.BOLD)
+                background = GradientDrawable().apply {
+                    setColor(if (on) Color.rgb(255, 196, 0) else Color.TRANSPARENT)
+                    cornerRadius = dp(10).toFloat()
+                }
+                setOnClickListener { popup.dismiss(); onPick(i) }
+            }
+            container.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                if (i > 0) topMargin = dp(2)
+            })
+        }
+        popup.showAsDropDown(anchor, 0, dp(6), Gravity.END)
+    }
+
     private fun showResolutionMenu(anchor: View) {
         if (recording) return
         val labels = modes.map { it.resLabel }.distinct()
-        val pm = PopupMenu(this, anchor)
-        labels.forEachIndexed { i, l ->
-            pm.menu.add(0, i, i, l).apply {
-                isCheckable = true
-                isChecked = l == modes[modeIndex].resLabel
-            }
+        showChoicePopup(anchor, labels, labels.indexOf(modes[modeIndex].resLabel)) { i ->
+            selectMode(labels[i], modes[modeIndex].fps)
         }
-        pm.setOnMenuItemClickListener { item ->
-            selectMode(labels[item.itemId], modes[modeIndex].fps)
-            true
-        }
-        pm.show()
     }
 
     private fun showFpsMenu(anchor: View) {
         if (recording) return
         val cur = modes[modeIndex]
         val fpsList = modes.filter { it.resLabel == cur.resLabel }.map { it.fps }.distinct().sortedDescending()
-        val pm = PopupMenu(this, anchor)
-        fpsList.forEachIndexed { i, f ->
-            pm.menu.add(0, i, i, "$f fps").apply {
-                isCheckable = true
-                isChecked = f == cur.fps
-            }
+        showChoicePopup(anchor, fpsList.map { "$it fps" }, fpsList.indexOf(cur.fps)) { i ->
+            selectMode(cur.resLabel, fpsList[i])
         }
-        pm.setOnMenuItemClickListener { item ->
-            selectMode(cur.resLabel, fpsList[item.itemId])
-            true
-        }
-        pm.show()
     }
 
     /** Main thread. Resolution and frame rate are chosen independently; keep the other one when possible. */
@@ -1479,18 +1519,7 @@ class MainActivity : Activity() {
     // ---------------------------------------------------------------- photo aspect ratio
 
     private fun showAspectMenu(anchor: View) {
-        val pm = PopupMenu(this, anchor)
-        ASPECTS.forEachIndexed { i, label ->
-            pm.menu.add(0, i, i, label).apply {
-                isCheckable = true
-                isChecked = i == photoAspect
-            }
-        }
-        pm.setOnMenuItemClickListener { item ->
-            setAspect(item.itemId)
-            true
-        }
-        pm.show()
+        showChoicePopup(anchor, ASPECTS.toList(), photoAspect) { i -> setAspect(i) }
     }
 
     /** Main thread. Only the framing changes; the camera keeps running. */
@@ -1756,7 +1785,9 @@ class MainActivity : Activity() {
         chipRow.visibility = View.VISIBLE
         chipRow.translationY = dp(20).toFloat()
         chipRow.animate().alpha(1f).translationY(0f).setDuration(160).start()
-        controlsHandle.text = "⌄"
+        controlsHandle.animate().alpha(0f).setDuration(120).withEndAction {
+            if (controlsShown) controlsHandle.visibility = View.GONE
+        }.start()
     }
 
     private fun hideControls() {
@@ -1767,7 +1798,9 @@ class MainActivity : Activity() {
         chipRow.animate().alpha(0f).translationY(dp(20).toFloat()).setDuration(150).withEndAction {
             if (!controlsShown) chipRow.visibility = View.GONE
         }.start()
-        controlsHandle.text = "⌃"
+        controlsHandle.visibility = View.VISIBLE
+        controlsHandle.alpha = 0f
+        controlsHandle.animate().alpha(1f).setDuration(150).start()
         updateChips()
     }
 
@@ -1986,12 +2019,24 @@ class MainActivity : Activity() {
             .show()
     }
 
+    /** Short name of the lens in use, when more than one lens is available. */
+    private fun lensTag(): String? {
+        if (lenses.size < 2) return null
+        return when (activeLensRole) {
+            "ultrawide" -> "UW"
+            "telephoto" -> "Tele"
+            "main" -> "Main"
+            else -> null
+        }
+    }
+
     private fun updateStatus() {
         if (photoMode) {
             val size = if (fiftyMpOn) maxResSize ?: photoSize else if (rawOn) rawSize ?: photoSize else photoSize
             val mp = size.width * size.height / 1_000_000.0
             val parts = mutableListOf(String.format(Locale.US, if (rawOn) "RAW+ %.0f MP" else "Photo %.0f MP", mp))
-            if (measuredFps > 0) parts += String.format(Locale.US, "%.1f fps", measuredFps)
+            if (abs(zoomRatio - 1f) > 0.04f) parts += zoomLabel(zoomRatio)
+            lensTag()?.let { parts += it }
             if (lastIso > 0) parts += "ISO $lastIso"
             statusText.text = parts.joinToString("  ·  ")
             return
@@ -2000,6 +2045,7 @@ class MainActivity : Activity() {
         val exp = lastExposureNs
         val parts = mutableListOf(modeName(mode, sessionHdr))
         if (abs(zoomRatio - 1f) > 0.04f) parts += zoomLabel(zoomRatio)
+        lensTag()?.let { parts += it }
         if (measuredFps > 0) parts += String.format(Locale.US, "%.1f fps", measuredFps)
         if (exp > 0) {
             val denom = (1e9 / exp).roundToInt()
@@ -2736,6 +2782,7 @@ class MainActivity : Activity() {
         private const val ZSL_RING = 4        // frames kept for the next shot
         private const val PHOTO_BURST = 4     // frames merged per photo
         private val ASPECTS = arrayOf("4:3", "16:9", "1:1")
+        private const val MAX_DIGITAL_FILL = 1.5f // most in-app zoom edge fill adds before the camera takes over
         private const val RAW_BURST_MAX = 8   // RAW frames in dark scenes (6 otherwise)
         private const val MAX_QUEUED_SHOTS = 3 // photos waiting to be saved (each holds ~75 MB)
     }
