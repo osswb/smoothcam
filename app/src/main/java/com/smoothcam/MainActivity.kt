@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.ImageFormat
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
@@ -1027,6 +1028,9 @@ class MainActivity : Activity() {
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).roundToInt()
 
+    private val accentColor = Color.rgb(255, 196, 0)
+    private val chromePill = Color.rgb(38, 38, 40)
+
     private fun buildUi() {
         val root = FrameLayout(this)
         root.setBackgroundColor(Color.BLACK)
@@ -1106,28 +1110,53 @@ class MainActivity : Activity() {
             }
         })
 
-        statusText = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            textSize = 13f
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            background = GradientDrawable().apply {
-                setColor(Color.argb(140, 0, 0, 0))
-                cornerRadius = dp(12).toFloat()
-            }
-            text = "Starting camera…"
-            setOnClickListener { showCameraInfo() }
+        // Solid chrome bands (no translucency) that frame the viewfinder, top and bottom.
+        val topBand = View(this).apply {
+            setBackgroundColor(Color.BLACK)
+            isClickable = true // absorb stray taps on the chrome
         }
-        root.addView(statusText, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP or Gravity.CENTER_HORIZONTAL
-        ).apply { topMargin = dp(48) })
+        root.addView(topBand, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(92), Gravity.TOP))
+        val bottomBand = View(this).apply {
+            setBackgroundColor(Color.BLACK)
+            isClickable = true
+        }
+        root.addView(bottomBand, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(236), Gravity.BOTTOM))
 
+        // --- top chrome: feature toggles on the left, format on the right ---
+        hdrButton = pillButton().apply { setOnClickListener { cameraHandler.post { toggleHdr() } } }
+        rawButton = pillButton().apply { text = "RAW+"; setOnClickListener { cameraHandler.post { toggleRaw() } } }
+        maxResButton = pillButton().apply { text = "50 MP"; setOnClickListener { cameraHandler.post { toggleMaxRes() } } }
+        edgeButton = pillButton().apply { text = "Edges"; setOnClickListener { toggleEdgeFill() } }
+        val toggleGroup = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        for (btn in listOf(hdrButton, rawButton, maxResButton, edgeButton)) {
+            toggleGroup.addView(btn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)).apply { rightMargin = dp(6) })
+        }
+        root.addView(toggleGroup, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.START
+        ).apply { topMargin = dp(46); leftMargin = dp(12) })
+
+        resLabel = settingLabel().apply { setOnClickListener { showResolutionMenu(it) } }
+        fpsLabel = settingLabel().apply { setOnClickListener { showFpsMenu(it) } }
+        videoSettings = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        videoSettings.addView(resLabel, LinearLayout.LayoutParams(dp(46), dp(32)))
+        videoSettings.addView(fpsLabel, LinearLayout.LayoutParams(dp(44), dp(32)).apply { leftMargin = dp(6) })
+        aspectLabel = settingLabel().apply { setOnClickListener { showAspectMenu(it) } }
+        val formatGroup = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        formatGroup.addView(videoSettings, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        formatGroup.addView(aspectLabel, LinearLayout.LayoutParams(dp(52), dp(32)))
+        root.addView(formatGroup, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.END
+        ).apply { topMargin = dp(46); rightMargin = dp(12) })
+
+        // Recording / saving indicator, centred in the top band.
         recText = TextView(this).apply {
             setTextColor(Color.WHITE)
-            textSize = 16f
-            setPadding(dp(12), dp(4), dp(12), dp(4))
+            textSize = 14f
+            setPadding(dp(10), dp(3), dp(10), dp(3))
             background = GradientDrawable().apply {
-                setColor(Color.rgb(200, 30, 30))
+                setColor(Color.rgb(210, 40, 40))
                 cornerRadius = dp(8).toFloat()
             }
             visibility = View.GONE
@@ -1135,40 +1164,68 @@ class MainActivity : Activity() {
         root.addView(recText, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.TOP or Gravity.CENTER_HORIZONTAL
-        ).apply { topMargin = dp(92) })
+        ).apply { topMargin = dp(50) })
 
-        recordButton = View(this).apply {
-            setOnClickListener { shutterPressed() }
+        // Live readout, just under the top band.
+        statusText = TextView(this).apply {
+            setTextColor(Color.rgb(235, 235, 235))
+            textSize = 12f
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(150, 0, 0, 0))
+                cornerRadius = dp(10).toFloat()
+            }
+            text = "Starting camera…"
+            setOnClickListener { showCameraInfo() }
         }
-        root.addView(recordButton, FrameLayout.LayoutParams(dp(76), dp(76),
-            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-        ).apply { bottomMargin = dp(56) })
-
-        // Resolution and frame rate, top right, each with its own menu (like iPhone's "4K · 60").
-        videoSettings = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        resLabel = settingLabel().apply { setOnClickListener { showResolutionMenu(it) } }
-        fpsLabel = settingLabel().apply { setOnClickListener { showFpsMenu(it) } }
-        videoSettings.clipChildren = false
-        videoSettings.addView(resLabel, LinearLayout.LayoutParams(dp(50), dp(50)))
-        videoSettings.addView(fpsLabel, LinearLayout.LayoutParams(dp(50), dp(50)).apply {
-            leftMargin = dp(8)
-        })
-        root.addView(videoSettings, FrameLayout.LayoutParams(
+        root.addView(statusText, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP or Gravity.END
-        ).apply { topMargin = dp(92); rightMargin = dp(16) })
+            Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        ).apply { topMargin = dp(100) })
 
-        // Lens / zoom presets (0.5x, 1x, 2x, 5x...). Pinch works too.
+        // --- bottom chrome ---
+        recordButton = View(this).apply { setOnClickListener { shutterPressed() } }
+        root.addView(recordButton, FrameLayout.LayoutParams(dp(74), dp(74),
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        ).apply { bottomMargin = dp(44) })
+
+        thumbView = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(40, 40, 42))
+                cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), Color.argb(150, 255, 255, 255))
+            }
+            clipToOutline = true
+            setPadding(dp(2), dp(2), dp(2), dp(2))
+            setOnClickListener { openLastMedia() }
+        }
+        root.addView(thumbView, FrameLayout.LayoutParams(dp(52), dp(52),
+            Gravity.BOTTOM or Gravity.START
+        ).apply { bottomMargin = dp(55); leftMargin = dp(34) })
+
+        // PHOTO | VIDEO switch above the shutter.
+        val tabs = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        photoTab = tabLabel("PHOTO").apply { setOnClickListener { switchCaptureMode(true) } }
+        videoTab = tabLabel("VIDEO").apply { setOnClickListener { switchCaptureMode(false) } }
+        tabs.addView(photoTab, LinearLayout.LayoutParams(dp(88), dp(36)))
+        tabs.addView(videoTab, LinearLayout.LayoutParams(dp(88), dp(36)))
+        root.addView(tabs, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        ).apply { bottomMargin = dp(138) })
+
+        // Lens / zoom presets.
         lensRow = DragRowLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             clipChildren = false
             gravity = Gravity.CENTER
-            setPadding(dp(4), dp(4), dp(4), dp(4))
+            setPadding(dp(5), dp(5), dp(5), dp(5))
             background = GradientDrawable().apply {
-                setColor(Color.argb(110, 0, 0, 0))
+                setColor(Color.argb(235, 22, 22, 24))
                 cornerRadius = dp(24).toFloat()
             }
         }
@@ -1178,135 +1235,81 @@ class MainActivity : Activity() {
                 textSize = 12f
                 setTextColor(Color.WHITE)
                 setOnClickListener { animateZoomTo(z) }
-                setOnLongClickListener {
-                    zoomDial.show()
-                    true
-                }
+                setOnLongClickListener { zoomDial.show(); true }
             }
             lensButtons += t
-            lensRow.addView(t, LinearLayout.LayoutParams(dp(40), dp(40)).apply {
-                leftMargin = dp(2); rightMargin = dp(2)
-            })
+            lensRow.addView(t, LinearLayout.LayoutParams(dp(38), dp(38)).apply { leftMargin = dp(2); rightMargin = dp(2) })
         }
         if (zoomPresets.size < 2) lensRow.visibility = View.GONE
         root.addView(lensRow, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-        ).apply { bottomMargin = dp(194) })
+        ).apply { bottomMargin = dp(186) })
 
-        // Manual exposure: tap a chip to open its slider, long-press to reset it to auto.
-        chipRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            clipChildren = false
-        }
+        // Manual control chips (revealed by swiping up on the viewfinder).
         evChip = chip("ev")
         shutterChip = chip("s")
         isoChip = chip("iso")
         focusChip = chip("focus")
-        for (c in listOf(evChip, shutterChip, isoChip, focusChip)) {
-            chipRow.addView(c, LinearLayout.LayoutParams(dp(58), dp(58)).apply {
-                leftMargin = dp(5); rightMargin = dp(5)
-            })
+        chipRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            clipChildren = false
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(20, 20, 22))
+                cornerRadius = dp(18).toFloat()
+            }
+            visibility = View.GONE
         }
-        chipRow.visibility = View.GONE
+        for (c in listOf(evChip, shutterChip, isoChip, focusChip)) {
+            chipRow.addView(c, LinearLayout.LayoutParams(dp(56), dp(54)).apply { leftMargin = dp(4); rightMargin = dp(4) })
+        }
         root.addView(chipRow, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-        ).apply { bottomMargin = dp(246) })
+        ).apply { bottomMargin = dp(238) })
 
-        // Handle hint: tells the user controls are a swipe-up away; also tap to toggle.
+        // Swipe-up handle (hidden while the controls are open).
         controlsHandle = TextView(this).apply {
             text = "⌃"
-            textSize = 16f
+            textSize = 15f
             gravity = Gravity.CENTER
-            setTextColor(Color.argb(200, 255, 255, 255))
+            setTextColor(Color.rgb(235, 235, 235))
             background = GradientDrawable().apply {
-                setColor(Color.argb(120, 0, 0, 0))
-                cornerRadius = dp(14).toFloat()
+                setColor(Color.rgb(32, 32, 34))
+                cornerRadius = dp(13).toFloat()
             }
             setOnClickListener { if (controlsShown) hideControls() else showControls() }
         }
-        root.addView(controlsHandle, FrameLayout.LayoutParams(dp(54), dp(26),
+        root.addView(controlsHandle, FrameLayout.LayoutParams(dp(52), dp(26),
             Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-        ).apply { bottomMargin = dp(252) })
+        ).apply { bottomMargin = dp(244) })
 
+        // Notched slider panel for the active manual control.
         sliderPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(8), dp(16), dp(8))
+            setPadding(dp(16), dp(10), dp(16), dp(10))
             background = GradientDrawable().apply {
-                setColor(Color.argb(170, 0, 0, 0))
-                cornerRadius = dp(16).toFloat()
+                setColor(Color.rgb(20, 20, 22))
+                cornerRadius = dp(18).toFloat()
             }
             visibility = View.GONE
         }
         sliderLabel = TextView(this).apply {
             gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            textSize = 14f
+            setTextColor(Color.rgb(200, 200, 200))
+            textSize = 12f
         }
-        slider = ControlSlider(this).apply {
-            onIndexChanged = { i -> applySlider(i) }
-        }
+        slider = ControlSlider(this).apply { onIndexChanged = { i -> applySlider(i) } }
         sliderPanel.addView(slider, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(76)))
         sliderPanel.addView(sliderLabel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         root.addView(sliderPanel, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM
-        ).apply { bottomMargin = dp(318); leftMargin = dp(24); rightMargin = dp(24) })
+        ).apply { bottomMargin = dp(304); leftMargin = dp(18); rightMargin = dp(18) })
 
-        hdrButton = pillButton().apply {
-            setOnClickListener { cameraHandler.post { toggleHdr() } }
-            visibility = if (hdrSupported) View.VISIBLE else View.GONE
-        }
-        root.addView(hdrButton, FrameLayout.LayoutParams(dp(72), dp(34),
-            Gravity.TOP or Gravity.START
-        ).apply { topMargin = dp(92); leftMargin = dp(16) })
-
-        maxResButton = pillButton().apply {
-            text = "50 MP"
-            setOnClickListener { cameraHandler.post { toggleMaxRes() } }
-        }
-        root.addView(maxResButton, FrameLayout.LayoutParams(dp(72), dp(34),
-            Gravity.TOP or Gravity.START
-        ).apply { topMargin = dp(92); leftMargin = dp(16) })
-
-        aspectLabel = settingLabel().apply { setOnClickListener { showAspectMenu(it) } }
-        root.addView(aspectLabel, FrameLayout.LayoutParams(dp(50), dp(50),
-            Gravity.TOP or Gravity.END
-        ).apply { topMargin = dp(92); rightMargin = dp(16) })
-
-        edgeButton = pillButton().apply {
-            text = "Edges"
-            setOnClickListener { toggleEdgeFill() }
-        }
-        root.addView(edgeButton, FrameLayout.LayoutParams(dp(72), dp(34),
-            Gravity.TOP or Gravity.START
-        ).apply { topMargin = dp(136); leftMargin = dp(16) })
-
-        rawButton = pillButton().apply {
-            text = "RAW+"
-            setOnClickListener { cameraHandler.post { toggleRaw() } }
-        }
-        root.addView(rawButton, FrameLayout.LayoutParams(dp(72), dp(34),
-            Gravity.TOP or Gravity.START
-        ).apply { topMargin = dp(92); leftMargin = if (maxResSize != null) dp(96) else dp(16) })
-
-        // PHOTO | VIDEO switch above the shutter, like the iPhone camera.
-        val tabs = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        photoTab = tabLabel("PHOTO").apply { setOnClickListener { switchCaptureMode(true) } }
-        videoTab = tabLabel("VIDEO").apply { setOnClickListener { switchCaptureMode(false) } }
-        tabs.addView(photoTab, LinearLayout.LayoutParams(dp(96), dp(40)))
-        tabs.addView(videoTab, LinearLayout.LayoutParams(dp(96), dp(40)))
-        root.addView(tabs, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-        ).apply { bottomMargin = dp(146) })
-
-        // Zoom dial: appears when you drag across or long-press the lens buttons, or pinch.
+        // Zoom dial overlay (drag across the lens row, long-press a lens, or pinch).
         zoomDial = ZoomDialView(this).apply {
             minZoom = zoomRange.lower
             maxZoom = zoomRange.upper
@@ -1325,25 +1328,9 @@ class MainActivity : Activity() {
         }
         root.addView(zoomDial, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(118), Gravity.BOTTOM
-        ).apply { bottomMargin = dp(186) })
+        ).apply { bottomMargin = dp(178) })
         lensRow.onDragStart = { x -> zoomDial.beginDrag(x) }
         lensRow.onDragMove = { x -> zoomDial.dragTo(x) }
-
-        // Gallery button: newest photo/video from this app; tap to open it.
-        thumbView = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.CENTER_CROP
-            background = GradientDrawable().apply {
-                setColor(Color.argb(160, 40, 40, 40))
-                cornerRadius = dp(10).toFloat()
-                setStroke(dp(2), Color.WHITE)
-            }
-            clipToOutline = true
-            setPadding(dp(2), dp(2), dp(2), dp(2))
-            setOnClickListener { openLastMedia() }
-        }
-        root.addView(thumbView, FrameLayout.LayoutParams(dp(54), dp(54),
-            Gravity.BOTTOM or Gravity.START
-        ).apply { bottomMargin = dp(67); leftMargin = dp(36) })
 
         setContentView(root)
         // Only compact (square or round) controls turn with the phone; the PHOTO/VIDEO labels and the
@@ -1361,9 +1348,8 @@ class MainActivity : Activity() {
         setTextColor(Color.WHITE)
         setPadding(0, 0, 0, 0)
         background = GradientDrawable().apply {
-            setColor(Color.argb(140, 0, 0, 0))
-            cornerRadius = dp(14).toFloat()
-            setStroke(dp(1), Color.argb(120, 255, 255, 255))
+            setColor(chromePill)
+            cornerRadius = dp(9).toFloat()
         }
     }
 
@@ -1381,18 +1367,24 @@ class MainActivity : Activity() {
     private fun pillButton() = Button(this).apply {
         isAllCaps = false
         setTextColor(Color.WHITE)
-        textSize = 13f
+        textSize = 12f
         stateListAnimator = null
-        setPadding(0, 0, 0, 0)
+        setPadding(dp(12), 0, dp(12), 0)
+        minWidth = 0; minimumWidth = 0
+        minHeight = 0; minimumHeight = 0
+        background = GradientDrawable().apply {
+            setColor(chromePill)
+            cornerRadius = dp(9).toFloat()
+        }
     }
 
     private fun stylePill(b: Button, active: Boolean) {
         b.background = GradientDrawable().apply {
-            setColor(if (active) Color.rgb(255, 196, 0) else Color.argb(140, 0, 0, 0))
-            cornerRadius = dp(22).toFloat()
-            setStroke(dp(1), Color.argb(120, 255, 255, 255))
+            setColor(if (active) accentColor else chromePill)
+            cornerRadius = dp(9).toFloat()
         }
         b.setTextColor(if (active) Color.BLACK else Color.WHITE)
+        b.setTypeface(Typeface.DEFAULT, if (active) Typeface.BOLD else Typeface.NORMAL)
     }
 
     private fun tabLabel(label: String) = TextView(this).apply {
@@ -1931,9 +1923,9 @@ class MainActivity : Activity() {
         c.setTextColor(if (manual) Color.rgb(255, 196, 0) else Color.WHITE)
         c.alpha = if (enabled) 1f else 0.45f
         c.background = GradientDrawable().apply {
-            setColor(if (selected) Color.argb(220, 40, 40, 40) else Color.argb(130, 0, 0, 0))
-            cornerRadius = dp(14).toFloat()
-            setStroke(dp(1), if (selected) Color.rgb(255, 196, 0) else Color.argb(90, 255, 255, 255))
+            setColor(if (selected) Color.rgb(52, 52, 56) else chromePill)
+            cornerRadius = dp(12).toFloat()
+            if (selected) setStroke(dp(1), accentColor)
         }
     }
 
